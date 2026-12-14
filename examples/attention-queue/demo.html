@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Herdr · Ajan bekleme kuyruğu</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#1b2b27;font:16px/1.5 "Segoe UI",sans-serif}
+main{width:min(1120px,92%);margin:auto;padding:28px 0}
+header,.bar,.row,.top,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #cdd2ca;padding-bottom:19px}
+small,.tag,time,code,footer{font:600 13px/1.5 Consolas,monospace}
+small{text-transform:uppercase;letter-spacing:1px}header strong{font-size:22px;letter-spacing:-.8px}
+header strong:before{content:"";display:inline-block;width:13px;height:19px;border:solid #177559;border-width:0 5px;margin-right:11px;transform:skew(-15deg)}
+h1{font-size:clamp(32px,4.5vw,54px);line-height:1.08;letter-spacing:-.045em;margin:32px 0 12px}
+p{margin:0;color:#53645e}.grid{display:grid;grid-template-columns:2fr 3fr;gap:25px;margin:30px 0 22px}
+aside{display:flex;flex-direction:column;gap:12px}
+button{font:inherit;cursor:pointer;text-align:left;border:1px solid #cbd2c9;background:#fff;color:inherit;border-radius:14px;padding:17px;transition:background .2s}
+button:enabled:hover{border-color:#137354;background:#e6f5ec}button:focus-visible{outline:3px solid #d57931;outline-offset:3px}
+button:disabled{cursor:default;background:#e5eae3;border-color:transparent}
+button:disabled b:after{content:" ✓";color:#14704d}
+button span{display:block;margin-top:5px;font-size:14px;color:#51635c}
+button b{font-size:17px}.top button{font-size:14px;padding:6px 13px;border-radius:8px}
+section{background:#15332d;border-radius:20px;padding:22px;color:#f6faf8}
+time{color:#acedd3;font-size:17px}article{padding:16px;margin-top:13px;background:#234740;border:1px solid #43665d;border-radius:13px}
+article:first-child{border-color:#98e5c7}
+h2{font-size:18px;margin:0;font-weight:600}code{color:#a6d8c6}
+.row{border-top:1px solid #42675d;margin-top:11px;padding-top:10px;font-size:14px}
+.row span:last-child{color:#ccded9}.tag{display:inline-block;padding:3px 8px;color:#15332d;background:#b5f1d5;border-radius:6px}
+.warn{background:#ffd494;color:#452905}section p{color:#daece6;margin-top:15px;font-size:15px}
+footer{font-weight:400;color:#52605b;border-top:1px solid #cdd2ca;padding:16px 0}
+@media(max-width:760px){.grid{grid-template-columns:1fr;gap:16px}section,button{padding:13px}main{padding-top:17px}h1{margin-top:22px}aside{gap:8px}small{font-size:11px}}
+</style>
+<main>
+<header><strong>Herdr</strong><small>Çevrimdışı deney · Sentetik veri</small></header>
+<h1>Hangi ajana önce dönmeli?</h1>
+<p>İki görev kullanıcı yanıtı bekliyor. Üç adımı sırayla deneyerek sıralamanın nasıl değiştiğini gözlemleyin.</p>
+<div class="grid">
+<aside>
+<div class="top"><small>Deney adımları</small><button id="reset">Başa dön</button></div>
+<button id="group"><b>1. İkinci alt ajanı beklet</b><span>t4 de yanıt istesin. Aynı kökteki t3 ve t4 tek kartta toplansın.</span></button>
+<button id="age"><b>2. Bir dakika ilerlet</b><span>Beş dakikaya ulaşan görevler öne geçer. Kendi aralarında en uzun bekleyen ilk sırayı alır.</span></button>
+<button id="repeat"><b>3. İki kez daha yanıt iste</b><span>t3 iki kez çalışmaya dönüp tekrar beklesin. Son 120 saniyedeki üçüncü girişte uyarı çıkar.</span></button>
+</aside>
+<section aria-label="Görev kuyruğu" aria-live="polite" aria-atomic="true">
+<div class="bar"><small>Yanıt bekleyen görevler</small><time id="clock"></time></div>
+<div id="cards"></div><p id="note"></p>
+</section>
+</div>
+<footer><span>Süreler dakika ve saniye cinsindendir. Saat yalnızca adımlarla ilerler.</span><span>Gerçek oturumlara bağlanmaz.</span></footer>
+</main>
+<script>
+const AGE_MS = 300_000;
+const WINDOW_MS = 120_000;
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// Resolve each path once per snapshot. Cycles share a stable representative.
+function family(id, rows, roots) {
+  const path = [];
+  const seen = new Map();
+  let cursor = id;
+  while (!roots.has(cursor)) {
+    if (seen.has(cursor)) {
+      cursor = path.slice(seen.get(cursor)).reduce((a, b) => a < b ? a : b);
+      break;
+    }
+    seen.set(cursor, path.length);
+    path.push(cursor);
+    const parent = rows.get(cursor).parent;
+    if (!rows.has(parent)) break;
+    cursor = parent;
+  }
+  const root = roots.get(cursor) ?? cursor;
+  for (const key of path) roots.set(key, root);
+  return root;
+}
+
+function createQueue() {
+  let history = new Map();
+  let clock = 0;
+  return function observe(snapshot, now) {
+    clock = Math.max(clock, now);
+    const rows = new Map(snapshot.map(row => [row.id, row]));
+    const roots = new Map();
+    const groups = new Map();
+    const next = new Map();
+    for (const [id, row] of rows) {
+      const prev = history.get(id);
+      const blocked = row.status === "blocked";
+      const times = (prev?.times ?? []).filter(t => clock - t <= WINDOW_MS);
+      if (blocked && !prev?.blocked) times.push(clock);
+      const start = blocked && prev?.blocked ? prev.start : clock;
+      next.set(id, {blocked, times, start});
+      if (!blocked) continue;
+
+      const root = family(id, rows, roots);
+      const group = groups.get(root) ?? {root, waitMs: 0, members: []};
+      const waitMs = clock - start;
+      group.waitMs = Math.max(group.waitMs, waitMs);
+      group.overdue = group.waitMs >= AGE_MS;
+      group.members.push({id, waitMs, hits: times.length, repeat: times.length >= 3});
+      groups.set(root, group);
+    }
+    history = next;
+    for (const g of groups.values()) {
+      g.members.sort((a, b) => b.waitMs - a.waitMs || compare(a.id, b.id));
+    }
+    return [...groups.values()].sort((a, b) =>
+      Number(b.overdue) - Number(a.overdue) ||
+      (!a.overdue && b.members.length - a.members.length) ||
+      b.waitMs - a.waitMs || compare(a.root, b.root));
+  };
+}
+
+// Pane-less children may only be present in terminals().
+function snapshot(terminals, agents) {
+  const listed = new Map(agents.map(a => [a.address, a.status]));
+  return terminals.filter(t => t.state === "live").map(t => ({
+    id: t.address,
+    parent: t.parent,
+    status: listed.get(t.address) ?? (t.status === "error" ? "blocked" : t.status)
+  }));
+}
+
+(()=>{
+const el=id=>document.getElementById(id);
+const names={t1:"Veri doğrulama",t2:"Test paketi",t3:"Birim testi",t4:"Entegrasyon testi"};
+const steps=["group","age","repeat"];
+const notes=[
+"Başlangıçta iki görevde de birer ajan bekliyor. Veri doğrulama dört dakika önce yanıt istediği için ilk sırada.",
+"Test paketi iki bekleyen alt ajanla öne geçti. Henüz hiçbir görev beş dakikadır beklemiyor.",
+"Veri doğrulama beş dakikaya ulaştı. Test paketinde daha çok ajan beklese de artık önce veri doğrulama gösteriliyor.",
+"t3 son 120 saniyede üç kez beklemeye geçti. Bu bir inceleme işaretidir. Tek başına bir hata olduğunu göstermez."
+];
+let observe,now,rows,queue;
+const fmt=ms=>[Math.floor(ms/60000),Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,"0")).join(":");
+function sample(seconds,id,status){
+ now+=seconds*1000;
+ if(id)rows=rows.map(a=>a.id===id?{...a,status}:a);
+ queue=observe(rows,now);
+}
+function show(step){
+ steps.forEach((s,i)=>el(s).disabled=i!==step);
+ el("clock").textContent="T + "+fmt(now);
+ el("cards").innerHTML=queue.map((q,i)=>`
+ <article><div class="bar"><h2>${i+1}. ${names[q.root]} <code>· ${q.root}</code></h2>
+ <span class="tag ${q.overdue?"warn":""}">${q.overdue?"5 dk eşiği · ":""}${q.members.length} bekleyen</span></div>
+ ${q.members.map(m=>`<div class="row"><span><code>${m.id}</code> ${names[m.id]}</span>
+ ${m.repeat?`<b class="tag warn">${m.hits} giriş / 120 sn</b>`:""}
+ <span>${fmt(m.waitMs)} bekledi</span></div>`).join("")}</article>`).join("");
+ el("note").textContent=notes[step];
+ if(step)el(steps[step]||"reset").focus({preventScroll:true});
+}
+function start(){
+ observe=createQueue();now=0;
+ rows=["t1","t2","t3","t4"].map((id,i)=>({id,parent:i>=2?"t2":null,status:i===0?"blocked":"working"}));
+ sample(0);sample(240,"t3","blocked");show(0);
+}
+el("reset").onclick=start;
+el("group").onclick=()=>{sample(0,"t4","blocked");show(1)};
+el("age").onclick=()=>{sample(60);show(2)};
+el("repeat").onclick=()=>{
+ for(let i=0;i<2;i++){sample(5,"t3","working");sample(5,"t3","blocked")}
+ show(3);
+};
+start();
+})();
+</script>
+</html>
