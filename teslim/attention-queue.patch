@@ -1,0 +1,532 @@
+diff --git a/examples/attention-queue/README.md b/examples/attention-queue/README.md
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/README.md
+@@ -0,0 +1,42 @@
++# Attention Queue for Herdr App
++
++An optional side panel for deciding which waiting terminal to inspect first.
++Open **demo.html** locally for a Turkish, offline walkthrough with synthetic data.
++
++## Install
++
++Copy only main.js, queue.js and mod.json into a new directory
++~/.config/herdr-app/mods/attention-queue/ under your Herdr App home.
++Do not replace an existing mod. The panel docks on the right on first discovery.
++Run `herdr-app check ~/.config/herdr-app/mods/attention-queue` if the Herdr CLI is installed.
++Select a listed terminal to focus it or a pane-less child to peek. No input is sent.
++
++## Policy
++
++1. Count only blocked live members under the highest visible ancestor. A missing parent
++   ends the path. A cycle uses its lexicographically smallest address. A family
++   is a navigation aid, not proof of causal dependency.
++2. Prefer more waiting members, then the oldest uninterrupted observed wait,
++   then root address. From five minutes onward, overdue groups come first,
++   oldest first. This changes display order only. It cannot guarantee service.
++3. Mark three or more observed blocked entries in the inclusive last 120 seconds.
++   Initial blocked observation counts once. Continuous blockage does not repeat.
++   A repeat is a prompt to review, not a diagnosis.
++
++The bundled agents mod already supports trees and priority. This example adds
++blocked-only family counts, an age override and a rolling transition signal.
++As in that mod, an unlisted terminal reporting error counts as blocked.
++The panel reads status and relationship metadata only. No network or persistence.
++The clock starts at first observation. Reloading resets history. Transitions between
++renders can be missed. The timer refreshes elapsed labels every five seconds.
++Thresholds are design choices, not experimentally optimal values.
++
++## Reproduce
++
++Run `node --test queue.test.mjs` from this folder with Node.js 24. No dependencies.
++The demo embeds queue.js without module exports for offline use.
++For a host smoke test, open a waiting agent, check focus on click, confirm that
++resuming work clears the row and inspect a pane-less child with peek.
++
++[Mod API](https://github.com/herdrdev/herdr-app/blob/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/defaults/AGENTS.md) |
++[Existing agent panel](https://github.com/herdrdev/herdr-app/blob/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/defaults/mods/agents/main.js)
+diff --git a/examples/attention-queue/demo.html b/examples/attention-queue/demo.html
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/demo.html
+@@ -0,0 +1,168 @@
++<!doctype html>
++<html lang="tr">
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1">
++<title>Herdr · Ajan bekleme kuyruğu</title>
++<style>
++*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#1b2b27;font:16px/1.5 "Segoe UI",sans-serif}
++main{width:min(1120px,92%);margin:auto;padding:28px 0}
++header,.bar,.row,.top,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
++header{border-bottom:1px solid #cdd2ca;padding-bottom:19px}
++small,.tag,time,code,footer{font:600 13px/1.5 Consolas,monospace}
++small{text-transform:uppercase;letter-spacing:1px}header strong{font-size:22px;letter-spacing:-.8px}
++header strong:before{content:"";display:inline-block;width:13px;height:19px;border:solid #177559;border-width:0 5px;margin-right:11px;transform:skew(-15deg)}
++h1{font-size:clamp(32px,4.5vw,54px);line-height:1.08;letter-spacing:-.045em;margin:32px 0 12px}
++p{margin:0;color:#53645e}.grid{display:grid;grid-template-columns:2fr 3fr;gap:25px;margin:30px 0 22px}
++aside{display:flex;flex-direction:column;gap:12px}
++button{font:inherit;cursor:pointer;text-align:left;border:1px solid #cbd2c9;background:#fff;color:inherit;border-radius:14px;padding:17px;transition:background .2s}
++button:enabled:hover{border-color:#137354;background:#e6f5ec}button:focus-visible{outline:3px solid #d57931;outline-offset:3px}
++button:disabled{cursor:default;background:#e5eae3;border-color:transparent}
++button:disabled b:after{content:" ✓";color:#14704d}
++button span{display:block;margin-top:5px;font-size:14px;color:#51635c}
++button b{font-size:17px}.top button{font-size:14px;padding:6px 13px;border-radius:8px}
++section{background:#15332d;border-radius:20px;padding:22px;color:#f6faf8}
++time{color:#acedd3;font-size:17px}article{padding:16px;margin-top:13px;background:#234740;border:1px solid #43665d;border-radius:13px}
++article:first-child{border-color:#98e5c7}
++h2{font-size:18px;margin:0;font-weight:600}code{color:#a6d8c6}
++.row{border-top:1px solid #42675d;margin-top:11px;padding-top:10px;font-size:14px}
++.row span:last-child{color:#ccded9}.tag{display:inline-block;padding:3px 8px;color:#15332d;background:#b5f1d5;border-radius:6px}
++.warn{background:#ffd494;color:#452905}section p{color:#daece6;margin-top:15px;font-size:15px}
++footer{font-weight:400;color:#52605b;border-top:1px solid #cdd2ca;padding:16px 0}
++@media(max-width:760px){.grid{grid-template-columns:1fr;gap:16px}section,button{padding:13px}main{padding-top:17px}h1{margin-top:22px}aside{gap:8px}small{font-size:11px}}
++</style>
++<main>
++<header><strong>Herdr</strong><small>Çevrimdışı deney · Sentetik veri</small></header>
++<h1>Hangi ajana önce dönmeli?</h1>
++<p>İki görev kullanıcı yanıtı bekliyor. Üç adımı sırayla deneyerek sıralamanın nasıl değiştiğini gözlemleyin.</p>
++<div class="grid">
++<aside>
++<div class="top"><small>Deney adımları</small><button id="reset">Başa dön</button></div>
++<button id="group"><b>1. İkinci alt ajanı beklet</b><span>t4 de yanıt istesin. Aynı kökteki t3 ve t4 tek kartta toplansın.</span></button>
++<button id="age"><b>2. Bir dakika ilerlet</b><span>Beş dakikaya ulaşan görevler öne geçer. Kendi aralarında en uzun bekleyen ilk sırayı alır.</span></button>
++<button id="repeat"><b>3. İki kez daha yanıt iste</b><span>t3 iki kez çalışmaya dönüp tekrar beklesin. Son 120 saniyedeki üçüncü girişte uyarı çıkar.</span></button>
++</aside>
++<section aria-label="Görev kuyruğu" aria-live="polite" aria-atomic="true">
++<div class="bar"><small>Yanıt bekleyen görevler</small><time id="clock"></time></div>
++<div id="cards"></div><p id="note"></p>
++</section>
++</div>
++<footer><span>Süreler dakika ve saniye cinsindendir. Saat yalnızca adımlarla ilerler.</span><span>Gerçek oturumlara bağlanmaz.</span></footer>
++</main>
++<script>
++const AGE_MS = 300_000;
++const WINDOW_MS = 120_000;
++const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
++
++// Resolve each path once per snapshot. Cycles share a stable representative.
++function family(id, rows, roots) {
++  const path = [];
++  const seen = new Map();
++  let cursor = id;
++  while (!roots.has(cursor)) {
++    if (seen.has(cursor)) {
++      cursor = path.slice(seen.get(cursor)).reduce((a, b) => a < b ? a : b);
++      break;
++    }
++    seen.set(cursor, path.length);
++    path.push(cursor);
++    const parent = rows.get(cursor).parent;
++    if (!rows.has(parent)) break;
++    cursor = parent;
++  }
++  const root = roots.get(cursor) ?? cursor;
++  for (const key of path) roots.set(key, root);
++  return root;
++}
++
++function createQueue() {
++  let history = new Map();
++  let clock = 0;
++  return function observe(snapshot, now) {
++    clock = Math.max(clock, now);
++    const rows = new Map(snapshot.map(row => [row.id, row]));
++    const roots = new Map();
++    const groups = new Map();
++    const next = new Map();
++    for (const [id, row] of rows) {
++      const prev = history.get(id);
++      const blocked = row.status === "blocked";
++      const times = (prev?.times ?? []).filter(t => clock - t <= WINDOW_MS);
++      if (blocked && !prev?.blocked) times.push(clock);
++      const start = blocked && prev?.blocked ? prev.start : clock;
++      next.set(id, {blocked, times, start});
++      if (!blocked) continue;
++
++      const root = family(id, rows, roots);
++      const group = groups.get(root) ?? {root, waitMs: 0, members: []};
++      const waitMs = clock - start;
++      group.waitMs = Math.max(group.waitMs, waitMs);
++      group.overdue = group.waitMs >= AGE_MS;
++      group.members.push({id, waitMs, hits: times.length, repeat: times.length >= 3});
++      groups.set(root, group);
++    }
++    history = next;
++    for (const g of groups.values()) {
++      g.members.sort((a, b) => b.waitMs - a.waitMs || compare(a.id, b.id));
++    }
++    return [...groups.values()].sort((a, b) =>
++      Number(b.overdue) - Number(a.overdue) ||
++      (!a.overdue && b.members.length - a.members.length) ||
++      b.waitMs - a.waitMs || compare(a.root, b.root));
++  };
++}
++
++// Pane-less children may only be present in terminals().
++function snapshot(terminals, agents) {
++  const listed = new Map(agents.map(a => [a.address, a.status]));
++  return terminals.filter(t => t.state === "live").map(t => ({
++    id: t.address,
++    parent: t.parent,
++    status: listed.get(t.address) ?? (t.status === "error" ? "blocked" : t.status)
++  }));
++}
++
++(()=>{
++const el=id=>document.getElementById(id);
++const names={t1:"Veri doğrulama",t2:"Test paketi",t3:"Birim testi",t4:"Entegrasyon testi"};
++const steps=["group","age","repeat"];
++const notes=[
++"Başlangıçta iki görevde de birer ajan bekliyor. Veri doğrulama dört dakika önce yanıt istediği için ilk sırada.",
++"Test paketi iki bekleyen alt ajanla öne geçti. Henüz hiçbir görev beş dakikadır beklemiyor.",
++"Veri doğrulama beş dakikaya ulaştı. Test paketinde daha çok ajan beklese de artık önce veri doğrulama gösteriliyor.",
++"t3 son 120 saniyede üç kez beklemeye geçti. Bu bir inceleme işaretidir. Tek başına bir hata olduğunu göstermez."
++];
++let observe,now,rows,queue;
++const fmt=ms=>[Math.floor(ms/60000),Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,"0")).join(":");
++function sample(seconds,id,status){
++ now+=seconds*1000;
++ if(id)rows=rows.map(a=>a.id===id?{...a,status}:a);
++ queue=observe(rows,now);
++}
++function show(step){
++ steps.forEach((s,i)=>el(s).disabled=i!==step);
++ el("clock").textContent="T + "+fmt(now);
++ el("cards").innerHTML=queue.map((q,i)=>`
++ <article><div class="bar"><h2>${i+1}. ${names[q.root]} <code>· ${q.root}</code></h2>
++ <span class="tag ${q.overdue?"warn":""}">${q.overdue?"5 dk eşiği · ":""}${q.members.length} bekleyen</span></div>
++ ${q.members.map(m=>`<div class="row"><span><code>${m.id}</code> ${names[m.id]}</span>
++ ${m.repeat?`<b class="tag warn">${m.hits} giriş / 120 sn</b>`:""}
++ <span>${fmt(m.waitMs)} bekledi</span></div>`).join("")}</article>`).join("");
++ el("note").textContent=notes[step];
++ if(step)el(steps[step]||"reset").focus({preventScroll:true});
++}
++function start(){
++ observe=createQueue();now=0;
++ rows=["t1","t2","t3","t4"].map((id,i)=>({id,parent:i>=2?"t2":null,status:i===0?"blocked":"working"}));
++ sample(0);sample(240,"t3","blocked");show(0);
++}
++el("reset").onclick=start;
++el("group").onclick=()=>{sample(0,"t4","blocked");show(1)};
++el("age").onclick=()=>{sample(60);show(2)};
++el("repeat").onclick=()=>{
++ for(let i=0;i<2;i++){sample(5,"t3","working");sample(5,"t3","blocked")}
++ show(3);
++};
++start();
++})();
++</script>
++</html>
+diff --git a/examples/attention-queue/main.js b/examples/attention-queue/main.js
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/main.js
+@@ -0,0 +1,46 @@
++import { View, div } from "gpui-kit";
++import { v_flex } from "gpui-base";
++import { agents, terminals, run, theme } from "herdr";
++import { createQueue, snapshot } from "./queue.js";
++
++function elapsed(ms) {
++  const sec = Math.floor(ms / 1000);
++  return Math.floor(sec / 60) + "m " + sec % 60 + "s";
++}
++
++export default class AttentionQueue extends View {
++  init(props, cx) {
++    this.observe = createQueue();
++    cx.timer.every(5000, cx => cx.notify());
++  }
++
++  render(cx) {
++    const t = theme();
++    const list = agents();
++    const listed = new Set(list.map(a => a.address));
++    const groups = this.observe(snapshot(terminals(), list), Date.now());
++    const panel = v_flex().id("attention").size_full().overflow_y_scrollbar()
++      .bg(t.surface).text_color(t.foreground).p(12).gap(10).text_size(13)
++      .child(div().font_semibold().child("Attention queue  /  " + groups.length))
++      .child(div().text_color(t.muted).child("Observed waits only. Select a terminal to inspect."));
++    if (!groups.length) return panel.child("No blocked terminals");
++    for (const g of groups) {
++      const reason = g.overdue ? "5m+ / oldest first" : "by count, then age";
++      const card = v_flex().flex_none().bg(t.background).p(10).rounded(8).gap(6)
++        .child(div().font_semibold().truncate().child(g.root + "  /  " + g.members.length + " waiting"))
++        .child(div().text_color(g.overdue ? t.blocked : t.muted).child(reason));
++      for (const m of g.members) {
++        const action = listed.has(m.id) ? "pane.focus" : "terminal.peek";
++        const item = v_flex().id("wait-" + m.id).p(6).rounded(4)
++          .hover(s => s.bg(t.hover))
++          .on_click(() => run(action, {terminal: m.id}))
++          .child(div().truncate().child(m.id + "  /  " + elapsed(m.waitMs)));
++        if (m.repeat) item.child(div().text_color(t.blocked)
++          .child(m.hits + " blocked entries in 120s"));
++        card.child(item);
++      }
++      panel.child(card);
++    }
++    return panel;
++  }
++}
+diff --git a/examples/attention-queue/mod.json b/examples/attention-queue/mod.json
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/mod.json
+@@ -0,0 +1 @@
++{"place":"right","size":340}
+diff --git a/examples/attention-queue/package.json b/examples/attention-queue/package.json
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/package.json
+@@ -0,0 +1 @@
++{"private":true,"type":"module"}
+diff --git a/examples/attention-queue/queue.js b/examples/attention-queue/queue.js
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/queue.js
+@@ -0,0 +1,71 @@
++const AGE_MS = 300_000;
++const WINDOW_MS = 120_000;
++const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
++
++// Resolve each path once per snapshot. Cycles share a stable representative.
++function family(id, rows, roots) {
++  const path = [];
++  const seen = new Map();
++  let cursor = id;
++  while (!roots.has(cursor)) {
++    if (seen.has(cursor)) {
++      cursor = path.slice(seen.get(cursor)).reduce((a, b) => a < b ? a : b);
++      break;
++    }
++    seen.set(cursor, path.length);
++    path.push(cursor);
++    const parent = rows.get(cursor).parent;
++    if (!rows.has(parent)) break;
++    cursor = parent;
++  }
++  const root = roots.get(cursor) ?? cursor;
++  for (const key of path) roots.set(key, root);
++  return root;
++}
++
++export function createQueue() {
++  let history = new Map();
++  let clock = 0;
++  return function observe(snapshot, now) {
++    clock = Math.max(clock, now);
++    const rows = new Map(snapshot.map(row => [row.id, row]));
++    const roots = new Map();
++    const groups = new Map();
++    const next = new Map();
++    for (const [id, row] of rows) {
++      const prev = history.get(id);
++      const blocked = row.status === "blocked";
++      const times = (prev?.times ?? []).filter(t => clock - t <= WINDOW_MS);
++      if (blocked && !prev?.blocked) times.push(clock);
++      const start = blocked && prev?.blocked ? prev.start : clock;
++      next.set(id, {blocked, times, start});
++      if (!blocked) continue;
++
++      const root = family(id, rows, roots);
++      const group = groups.get(root) ?? {root, waitMs: 0, members: []};
++      const waitMs = clock - start;
++      group.waitMs = Math.max(group.waitMs, waitMs);
++      group.overdue = group.waitMs >= AGE_MS;
++      group.members.push({id, waitMs, hits: times.length, repeat: times.length >= 3});
++      groups.set(root, group);
++    }
++    history = next;
++    for (const g of groups.values()) {
++      g.members.sort((a, b) => b.waitMs - a.waitMs || compare(a.id, b.id));
++    }
++    return [...groups.values()].sort((a, b) =>
++      Number(b.overdue) - Number(a.overdue) ||
++      (!a.overdue && b.members.length - a.members.length) ||
++      b.waitMs - a.waitMs || compare(a.root, b.root));
++  };
++}
++
++// Pane-less children may only be present in terminals().
++export function snapshot(terminals, agents) {
++  const listed = new Map(agents.map(a => [a.address, a.status]));
++  return terminals.filter(t => t.state === "live").map(t => ({
++    id: t.address,
++    parent: t.parent,
++    status: listed.get(t.address) ?? (t.status === "error" ? "blocked" : t.status)
++  }));
++}
+diff --git a/examples/attention-queue/queue.test.mjs b/examples/attention-queue/queue.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/examples/attention-queue/queue.test.mjs
+@@ -0,0 +1,168 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createQueue } from './queue.js';
++
++const pane = (id, parent = null, status = 'blocked') => ({ id, parent, status });
++const active = id => pane(id, null, 'working');
++const roots = groups => groups.map(group => group.root);
++const member = (observe, now) => observe([pane('t1')], now)[0].members[0];
++
++test('an empty snapshot and non-blocked panes produce no queue', () => {
++  const observe = createQueue();
++  assert.deepEqual(observe([], 0), []);
++  assert.deepEqual(observe([active('a'), pane('b', 'a', 'idle'), pane('c', 'b', 'done')], 1), []);
++});
++
++test('first observation starts the wait at zero, even with a nonzero clock', () => {
++  assert.deepEqual(createQueue()([pane('t1')], 47821), [{
++    root: 't1', waitMs: 0, overdue: false,
++    members: [{ id: 't1', waitMs: 0, hits: 1, repeat: false }],
++  }]);
++});
++
++test('polling a continuously blocked pane does not count more entries', () => {
++  const observe = createQueue();
++  for (const time of [0, 10, 10, 500, 2100]) {
++    assert.deepEqual(member(observe, time), {
++      id: 't1', waitMs: time, hits: 1, repeat: false,
++    });
++  }
++});
++
++test('re-entering blocked resets only the continuous wait', () => {
++  const observe = createQueue();
++  member(observe, 0);
++  assert.deepEqual(observe([active('t1')], 100), []);
++  member(observe, 200);
++  assert.deepEqual(member(observe, 250), {
++    id: 't1', waitMs: 50, hits: 2, repeat: false,
++  });
++});
++
++test('third entry exactly 120 seconds after first is a repeat, then expires', () => {
++  const observe = createQueue();
++  member(observe, 0);
++  observe([active('t1')], 1000);
++  member(observe, 2000);
++  observe([active('t1')], 3000);
++  assert.deepEqual(member(observe, 120000), {
++    id: 't1', waitMs: 0, hits: 3, repeat: true,
++  });
++  assert.deepEqual(member(observe, 120001), {
++    id: 't1', waitMs: 1, hits: 2, repeat: false,
++  });
++});
++
++test('a removed pane cannot pass its wait or entry history to a reused ID', () => {
++  const observe = createQueue();
++  observe([pane('t1'), pane('keep')], 0);
++  observe([pane('keep')], 50);
++  const groups = observe([pane('t1'), pane('keep')], 100);
++  assert.deepEqual(roots(groups), ['keep', 't1']);
++  assert.equal(groups[0].waitMs, 100);
++  assert.deepEqual(groups[1].members[0], { id: 't1', waitMs: 0, hits: 1, repeat: false });
++});
++
++test('siblings and nested descendants share a working root, excluding unblocked members', () => {
++  const groups = createQueue()([
++    pane('z', 'middle'), pane('middle', 'root', 'idle'), pane('a', 'root'), active('root'),
++  ], 0);
++  assert.deepEqual(roots(groups), ['root']);
++  assert.deepEqual(groups[0].members.map(m => m.id), ['a', 'z']);
++});
++
++test('a blocked root and its child both count, oldest member determines group age', () => {
++  const observe = createQueue();
++  observe([active('a'), pane('z', 'a')], 100);
++  const groups = observe([pane('a'), pane('z', 'a')], 400);
++  assert.deepEqual(roots(groups), ['a']);
++  assert.equal(groups[0].waitMs, 300);
++  assert.deepEqual(groups[0].members.map(m => [m.id, m.waitMs]), [['z', 300], ['a', 0]]);
++});
++
++test('a missing parent does not merge unrelated visible branches', () => {
++  const groups = createQueue()([
++    pane('left', 'gone'), pane('right', 'gone'), pane('leaf', 'right'),
++  ], 0);
++  assert.deepEqual(roots(groups), ['right', 'left']);
++});
++
++test('cycle root is the smallest ID in the cycle, ignoring smaller descendants', () => {
++  const rows = [pane('a', 'z'), pane('z', 'm'), pane('m', 'x'), pane('x', 'z')];
++  for (const input of [rows, [...rows].reverse()]) {
++    const groups = createQueue()(input, 0);
++    assert.deepEqual(roots(groups), ['m']);
++    assert.deepEqual(groups[0].members.map(m => m.id), ['a', 'm', 'x', 'z']);
++  }
++});
++
++test('a self-parent is a single root and does not duplicate the pane', () => {
++  const groups = createQueue()([pane('self', 'self')], 0);
++  assert.deepEqual(roots(groups), ['self']);
++  assert.equal(groups[0].members.length, 1);
++});
++
++test('at five minutes an older singleton outranks a larger recent group', () => {
++  const observe = createQueue();
++  observe([pane('old')], 0);
++  const rows = [pane('old'), pane('new'), pane('child', 'new')];
++  const before = observe(rows, 299999);
++  assert.deepEqual(roots(before), ['new', 'old']);
++  assert.equal(before[1].overdue, false);
++  const at = observe(rows, 300000);
++  assert.deepEqual(roots(at), ['old', 'new']);
++  assert.equal(at[0].overdue, true);
++  assert.equal(at[1].overdue, false);
++});
++
++test('among overdue groups, longest wait wins even with fewer members', () => {
++  const observe = createQueue();
++  observe([pane('z')], 0);
++  const rows = [pane('z'), pane('a'), pane('b', 'a')];
++  observe(rows, 10);
++  const groups = observe(rows, 300010);
++  assert.ok(groups.every(group => group.overdue));
++  assert.deepEqual(roots(groups), ['z', 'a']);
++});
++
++test('equal counts are ordered by wait then root ID, independent of input order', () => {
++  const observe = createQueue();
++  observe([pane('z')], 5);
++  const rows = [pane('b'), pane('a'), pane('z')];
++  assert.deepEqual(roots(observe(rows, 10)), ['z', 'a', 'b']);
++  assert.deepEqual(roots(observe([...rows].reverse(), 20)), ['z', 'a', 'b']);
++});
++
++test('reparenting moves an uninterrupted wait without inventing another entry', () => {
++  const observe = createQueue();
++  observe([active('old'), pane('t1', 'old')], 0);
++  const groups = observe([active('new'), pane('t1', 'new')], 125);
++  assert.deepEqual(roots(groups), ['new']);
++  assert.deepEqual(groups[0].members[0], { id: 't1', waitMs: 125, hits: 1, repeat: false });
++});
++
++import { snapshot } from './queue.js';
++
++test('live pane-less error is actionable, closed terminals are excluded', () => {
++  const rows = snapshot([
++    {address:'t1', state:'live', status:'working'},
++    {address:'t2', parent:'t1', state:'live', status:'error'},
++    {address:'t3', state:'dead', status:'blocked'}
++  ], []);
++  assert.equal(rows.length, 2);
++  const groups = createQueue()(rows, 0);
++  assert.equal(groups[0].root, 't1');
++  assert.equal(groups[0].members[0].id, 't2');
++});
++
++test('listed status takes precedence and remote addresses stay distinct', () => {
++  const rows = snapshot(['t1','dev:t1'].map(address =>
++    ({address, state:'live', status:'blocked'})), [{address:'t1', status:'idle'}]);
++  assert.deepEqual(roots(createQueue()(rows, 0)), ['dev:t1']);
++});
++
++test('a clock correction does not yield a negative wait', () => {
++  const observe = createQueue();
++  member(observe, 9000);
++  assert.equal(member(observe, 5000).waitMs, 0);
++});
